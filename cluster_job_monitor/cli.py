@@ -10,6 +10,9 @@ Examples:
     cluster-jobs --overview         # capacity table: free cpus/gpus + my jobs
     cluster-jobs --overview --json  # same, as JSON for coding agents
 
+In the live TUI, click "Free GPUs" (top right) or press ``g`` for a one-row-per-
+cluster summary: GPU type, free GPUs, whole free nodes and queue depth.
+
 (``python run.py ...`` still works via the root shim.)
 """
 

@@ -400,3 +400,150 @@ def render_overview(overview: dict) -> RenderableType:
             border_style="green" if c["ok"] else "red", padding=(0, 1),
         ))
     return Group(*items)
+
+
+# --------------------------------------------------------------------------- #
+# Free-GPU summary (one row per cluster; the TUI's "Free GPUs" view)
+# --------------------------------------------------------------------------- #
+# Footer legend, one "term  explanation" line each.
+_SUMMARY_LEGEND = [
+    ("ORDER", "most free GPUs first"),
+    ("WHOLE NODES", "GPU nodes with nothing running"),
+    ("BEST NODE", "most free GPUs on one node"),
+    ("QUEUED", "pending jobs of all users"),
+]
+
+
+_UNKNOWN_TYPE_HINT = ("unknown", 'the scheduler does not name the GPU; set '
+                      '"gpu_type" for that host in clusters.json to label it')
+
+
+def _summary_legend(rows: list) -> Table:
+    """The footer as an aligned two-column list instead of one long line."""
+    legend = Table.grid(padding=(0, 3))
+    legend.add_column(style="grey62", no_wrap=True)
+    legend.add_column(style="dim italic")
+    for term, meaning in rows:
+        legend.add_row(term, meaning)
+    return legend
+
+
+def _summary_type_cell(by_type: dict) -> Text:
+    """GPU model(s) of a cluster. With several models, show free per model."""
+    typed = sorted((k, v) for k, v in (by_type or {}).items()
+                   if v.get("total", 0) > 0)
+    if not typed:
+        return Text("—", style="dim")
+    if len(typed) == 1:
+        name = typed[0][0]
+        # 'gpu' is the placeholder for a card the scheduler doesn't name.
+        return (Text("unknown", style="dim") if name == "gpu"
+                else Text(name.upper(), style="bold magenta"))
+    t = Text()
+    for i, (name, v) in enumerate(typed):
+        if i:
+            t.append("  ")
+        free = v.get("free", 0)
+        t.append(name.upper(), style="bold magenta")
+        t.append(f" {free}", style="green" if free else "red")
+    return t
+
+
+def _count_cell(n: int, good: str = "bold green") -> Text:
+    return Text(str(n), style=good) if n else Text("0", style="dim")
+
+
+def render_summary_header(overview: Optional[dict], refreshing: bool) -> Text:
+    t = Text()
+    t.append("  FREE GPUS  ", style="bold reverse")
+    t.append("   ")
+    if overview is None:
+        t.append("collecting…" if refreshing else "no data yet", style="dim")
+        return t
+    clusters = [c for c in overview.get("clusters", []) if c["ok"]]
+    free = sum(c["free"]["gpus"] for c in clusters)
+    total = sum(c["capacity"]["gpus"] for c in clusters)
+    t.append(f"{free} free", style="bold green" if free else "bold red")
+    t.append(f" of {total}", style="grey70")
+    t.append("      ")
+    age = time.time() - overview.get("generated_at", time.time())
+    age_style = "green" if age < 120 else "yellow" if age < 600 else "red"
+    when = "just now" if age < 2 else f"{int(age)}s ago" if age < 120 \
+        else f"{int(age // 60)}m ago"
+    t.append("updated ", style="dim")
+    t.append(when, style=age_style)
+    if refreshing:
+        t.append("  ↻ refreshing", style="cyan")
+    t.append("      r refresh · g / esc back", style="dim")
+    return t
+
+
+def render_summary(overview: Optional[dict]) -> RenderableType:
+    """One row per cluster: GPU model, free GPUs, whole nodes, queue depth."""
+    if overview is None:
+        return Text("\n  Collecting free capacity from every cluster…", style="dim")
+    clusters = overview.get("clusters", [])
+    if not clusters:
+        return Text("\n  No clusters configured.", style="dim")
+
+    table = Table(
+        box=None, expand=True, pad_edge=False, show_edge=False,
+        header_style="dim", padding=(0, 1),
+    )
+    # Only the two name columns may wrap: Rich shrinks wrappable columns first,
+    # so on a narrow terminal a long cluster name folds onto a second line
+    # instead of the figures (and the status dot) being cut off.
+    table.add_column("", width=1)
+    table.add_column("CLUSTER", style="bold")
+    table.add_column("GPU TYPE")
+    table.add_column("FREE GPUS", no_wrap=True)
+    table.add_column("WHOLE NODES", no_wrap=True, justify="right")
+    table.add_column("BEST NODE", no_wrap=True, justify="right")
+    table.add_column("QUEUED", no_wrap=True, justify="right")
+    table.add_column("MY JOBS", no_wrap=True)
+
+    # Reachable clusters with the most free GPUs first; unreachable ones last.
+    ordered = sorted(clusters, key=lambda c: (not c["ok"], -c["free"]["gpus"],
+                                              -c["capacity"]["gpus"]))
+    errors: list[RenderableType] = []
+    for c in ordered:
+        dot = Text(_DOT, style="green" if c["ok"] else "red")
+        if not c["ok"]:
+            # The error text goes below the table: in a cell it would stretch
+            # its column and squeeze the others out on a narrow terminal.
+            table.add_row(dot, c["name"], Text("unreachable", style="red"))
+            errors.append(Text(f"{c['name']}: {c['error']}", style="red"))
+            continue
+        gs = c.get("gpu_summary") or {}
+        total = c["capacity"]["gpus"]
+        mine = Text()
+        jobs = c["my_jobs"]
+        if jobs["running"]:
+            mine.append(f"{jobs['running']} run", style="green")
+        if jobs["pending"]:
+            if mine:
+                mine.append(" ")
+            mine.append(f"{jobs['pending']} pend", style="yellow")
+        if not mine:
+            mine.append("—", style="dim")
+        if total <= 0:
+            table.add_row(dot, c["name"], Text("no GPU nodes", style="dim"),
+                          Text("—", style="dim"), "", "", "", mine)
+            continue
+        queued = (Text("—", style="dim") if c["kind"] == "gpu"
+                  else _count_cell(gs.get("queue_pending", 0), good="yellow"))
+        table.add_row(
+            dot, c["name"],
+            _summary_type_cell(gs.get("by_type")),
+            _free_cell(c["free"]["gpus"], total),
+            _count_cell(gs.get("idle_nodes", 0)),
+            _count_cell(gs.get("max_free_per_node", 0), good="cyan"),
+            queued,
+            mine,
+        )
+    legend = list(_SUMMARY_LEGEND)
+    if any(c["ok"] and set((c.get("gpu_summary") or {}).get("by_type") or {}) == {"gpu"}
+           for c in clusters):
+        legend.append(_UNKNOWN_TYPE_HINT)
+    return Group(Text(""), table, Text(""), *errors, *([Text("")] if errors else []),
+                 _summary_legend(legend))

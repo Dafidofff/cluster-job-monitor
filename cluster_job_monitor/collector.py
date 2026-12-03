@@ -64,9 +64,11 @@ TRES_SENTINEL = "@@TRES"
 #   NodeHost   node name (used to dedupe shared nodes for cluster totals)
 #   Partition  partition name        StateLong  node state (idle/mixed/...)
 #   CPUsState  alloc/idle/other/total            Gres  configured GPUs
-#   GresUsed   allocated GPUs
+#   GresUsed   allocated GPUs        Features   node feature tags (GPU model)
+# Features stays last: it is optional for the parser, so output from a sinfo
+# that lacks the column still parses.
 SINFO_FORMAT = ("NodeHost:64,Partition:64,StateLong:32,CPUsState:32,"
-                "Gres:256,GresUsed:256")
+                "Gres:256,GresUsed:256,Features:256")
 SINFO_SENTINEL = "@@SINFO"
 # Wall-clock cap (seconds) on the sinfo probe. `sinfo -N` scales badly: its
 # cost grows roughly with the square of the node x partition row count, so a
@@ -291,6 +293,17 @@ class Host:
     cpus_total: int = 0
     gpus_free: int = 0
     gpus_total: int = 0
+    # Cluster-level GPU picture for the free-GPU summary, shared nodes counted
+    # once: free/total per GPU type, GPU nodes with nothing running on them,
+    # and the most free GPUs found on any single node.
+    gpus_by_type: dict = field(default_factory=dict)
+    gpu_nodes_idle: int = 0
+    gpus_max_free_node: int = 0
+
+    @property
+    def queue_pending(self) -> int:
+        """Pending jobs of all users across this host's partitions."""
+        return sum(p.queue_pending for p in self.partitions)
 
     @property
     def running(self) -> int:
@@ -419,11 +432,22 @@ def parse_slurm_time(value: str) -> Optional[int]:
     return days * 86400 + h * 3600 + m * 60 + s
 
 
+def _strip_null_gres_type(tres: str) -> str:
+    """Drop SLURM's literal ``(null)`` type so the entry reads as untyped.
+
+    Clusters whose GPUs are configured without a type report usage as
+    ``gpu:(null):8(IDX:0-7)`` in ``GresUsed`` (while ``Gres`` says ``gpu:8``).
+    Left in place, the parentheses match neither GPU regex and every node
+    reads as having 0 GPUs in use.
+    """
+    return tres.replace(":(null)", "")
+
+
 def parse_gpus(tres: str) -> int:
     """Best-effort GPU count from a TRES/GRES string like 'gres/gpu:a100:2'."""
     if not tres:
         return 0
-    return sum(int(n) for n in _GPU_RE.findall(tres))
+    return sum(int(n) for n in _GPU_RE.findall(_strip_null_gres_type(tres)))
 
 
 def parse_gpus_by_type(tres: str) -> dict:
@@ -434,7 +458,7 @@ def parse_gpus_by_type(tres: str) -> dict:
     out: dict = {}
     if not tres:
         return out
-    for typ, n in _GPU_TYPED_RE.findall(tres):
+    for typ, n in _GPU_TYPED_RE.findall(_strip_null_gres_type(tres)):
         out[typ or "gpu"] = out.get(typ or "gpu", 0) + int(n)
     return out
 
@@ -527,7 +551,49 @@ def _norm_node_state(raw: str) -> str:
     return "other"
 
 
-def parse_sinfo_output(text: str, gpus_per_node: int = 0
+# GPU model names as they show up in node feature tags ("H100", "nvidia_a100",
+# "gpu_type=l40s", "a100-80gb"). Deliberately a closed list of model families:
+# feature tags are free-form site labels (pod05, rack-b, liquid, ...), so a
+# loose pattern would mistake rack or CPU tags for a GPU.
+_GPU_MODEL_RE = re.compile(
+    r"(gb[23]00|[abh][1-9]00|a10g?|a16|a30|a40|l4|l40s?|t4|v100s?|p100|p40|p4"
+    r"|k80|k40|(?:rtx|gtx)[_-]?a?\d{3,4}(?:ti|s)?|a[2456][05]00|titan\w*)"
+    r"(?:[_-]?\d+gb?)?$")
+_GPU_FEATURE_PREFIXES = ("nvidia_", "nvidia-", "tesla_", "tesla-", "gpu_", "gpu-")
+
+
+def gpu_model_from_features(features: str) -> str:
+    """GPU model named in a node's feature list, lower-cased, or ''.
+
+    Many clusters register their GPUs as an untyped ``gpu:8`` GRES and only
+    say which card it is in the node features, e.g.
+    ``location=local,H100,GPU`` -> ``h100``.
+    """
+    for token in (features or "").lower().split(","):
+        token = token.strip()
+        if "=" in token:
+            key, _, token = token.partition("=")
+            if not key.startswith("gpu"):
+                continue
+        for prefix in _GPU_FEATURE_PREFIXES:
+            if token.startswith(prefix):
+                token = token[len(prefix):]
+        m = _GPU_MODEL_RE.match(token)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _relabel_untyped(by_type: dict, label: str) -> dict:
+    """Move the untyped 'gpu' count under ``label`` (no-op without either)."""
+    if not label or "gpu" not in by_type:
+        return by_type
+    out = {k: v for k, v in by_type.items() if k != "gpu"}
+    out[label] = out.get(label, 0) + by_type["gpu"]
+    return out
+
+
+def parse_sinfo_output(text: str, gpus_per_node: int = 0, gpu_type: str = ""
                        ) -> tuple[list[Partition], dict]:
     """Parse ``sinfo -N -O SINFO_FORMAT`` into per-partition capacity.
 
@@ -539,14 +605,24 @@ def parse_sinfo_output(text: str, gpus_per_node: int = 0
     don't register GPUs as GRES (sinfo reports ``(null)``): every node without
     GPU GRES is then assumed to carry that many GPUs, all of them in use unless
     the node is idle. Nodes that do report GPU GRES are unaffected.
+
+    GPUs whose GRES carries no type are labelled with ``gpu_type`` (the host's
+    "gpu_type" config value) if given, else with the model found in the node's
+    features (see ``gpu_model_from_features``), else left as 'gpu'.
     """
     parts: dict[str, Partition] = {}
     seen_nodes: dict[str, tuple[int, int, int, int]] = {}
+    # Cluster-level extras, accumulated once per physical node.
+    host_by_type: dict[str, dict] = {}
+    host_idle_gpu_nodes = 0
+    host_max_free_node = 0
+    gpu_type = (gpu_type or "").strip().lower()
     for line in text.splitlines():
         toks = line.split()
         if len(toks) < 6:
             continue
         node, pname, raw_state, cpustate, gres, gres_used = toks[:6]
+        features = toks[6] if len(toks) > 6 else ""
         # sinfo flags the default partition with a trailing '*'; squeue does
         # not, so strip it here to keep partition names matchable.
         is_default = pname.endswith("*")
@@ -571,6 +647,11 @@ def parse_sinfo_output(text: str, gpus_per_node: int = 0
             gpu_used = gpus_per_node if state in ("mixed", "allocated") else 0
             node_total_by_type = {"gpu": gpu_total}
             node_used_by_type = {"gpu": gpu_used}
+        if "gpu" in node_total_by_type:
+            # Untyped GRES: name the card from config or the node's features.
+            label = gpu_type or gpu_model_from_features(features)
+            node_total_by_type = _relabel_untyped(node_total_by_type, label)
+            node_used_by_type = _relabel_untyped(node_used_by_type, label)
         gpu_free = max(0, gpu_total - gpu_used) if usable else 0
 
         p = parts.get(pname)
@@ -609,12 +690,23 @@ def parse_sinfo_output(text: str, gpus_per_node: int = 0
         # (a node in N partitions appears N times but must count once).
         if node not in seen_nodes:
             seen_nodes[node] = (idle_c, total_c, gpu_free, gpu_total)
+            for typ, tot in node_total_by_type.items():
+                bucket = host_by_type.setdefault(typ, {"free": 0, "total": 0})
+                bucket["total"] += tot
+                if usable:
+                    bucket["free"] += max(0, tot - node_used_by_type.get(typ, 0))
+            if gpu_total > 0 and state == "idle":
+                host_idle_gpu_nodes += 1
+            host_max_free_node = max(host_max_free_node, gpu_free)
 
     host_totals = {
         "cpus_free": sum(v[0] for v in seen_nodes.values()),
         "cpus_total": sum(v[1] for v in seen_nodes.values()),
         "gpus_free": sum(v[2] for v in seen_nodes.values()),
         "gpus_total": sum(v[3] for v in seen_nodes.values()),
+        "gpus_by_type": host_by_type,
+        "gpu_nodes_idle": host_idle_gpu_nodes,
+        "gpus_max_free_node": host_max_free_node,
     }
     return list(parts.values()), host_totals
 
@@ -1148,6 +1240,14 @@ def _collect_host(spec: dict, with_partitions: bool = False) -> Host:
                     busy.add(idx)
         host.gpus_total = len(gpus)
         host.gpus_free = sum(1 for g in gpus if g["index"] not in busy)
+        for g in gpus:
+            model = (spec.get("gpu_type") or g["name"].replace("NVIDIA ", "")
+                     .replace("GeForce ", "")).strip().lower() or "gpu"
+            bucket = host.gpus_by_type.setdefault(model, {"free": 0, "total": 0})
+            bucket["total"] += 1
+            bucket["free"] += g["index"] not in busy
+        host.gpu_nodes_idle = int(host.gpus_free == host.gpus_total)
+        host.gpus_max_free_node = host.gpus_free
     else:
         out = proc.stdout
         # Sections are delimited by sentinels in a fixed order (squeue, @@TRES,
@@ -1179,7 +1279,8 @@ def _collect_host(spec: dict, with_partitions: bool = False) -> Host:
                     job.gpus = tres_gpus.get(job.jobid, 0)
         if with_partitions:
             partitions, totals = parse_sinfo_output(
-                sinfo_text, gpus_per_node=_to_int(spec.get("gpus_per_node")))
+                sinfo_text, gpus_per_node=_to_int(spec.get("gpus_per_node")),
+                gpu_type=str(spec.get("gpu_type") or ""))
             _fold_my_jobs(partitions, host.jobs)
             if queue_text.strip():
                 _fold_queue(partitions, parse_queue_output(queue_text))
@@ -1188,6 +1289,9 @@ def _collect_host(spec: dict, with_partitions: bool = False) -> Host:
             host.cpus_total = totals["cpus_total"]
             host.gpus_free = totals["gpus_free"]
             host.gpus_total = totals["gpus_total"]
+            host.gpus_by_type = totals["gpus_by_type"]
+            host.gpu_nodes_idle = totals["gpu_nodes_idle"]
+            host.gpus_max_free_node = totals["gpus_max_free_node"]
     return host
 
 
@@ -1237,6 +1341,15 @@ def build_overview(snapshot: Snapshot) -> dict:
             "my_pending_jobs": my_pending,
             "free": {"cpus": h.cpus_free, "gpus": h.gpus_free},
             "capacity": {"cpus": h.cpus_total, "gpus": h.gpus_total},
+            # Cluster-level GPU picture (shared nodes counted once) behind the
+            # free-GPU summary: which cards, how many whole nodes are idle,
+            # the best single node, and how many jobs are queued.
+            "gpu_summary": {
+                "by_type": h.gpus_by_type,
+                "idle_nodes": h.gpu_nodes_idle,
+                "max_free_per_node": h.gpus_max_free_node,
+                "queue_pending": h.queue_pending,
+            },
             "partitions": [p.to_dict() for p in h.partitions],
             # Per-account budget; empty unless the host config sets "accounting".
             "budget": [b.to_dict() for b in h.budgets],

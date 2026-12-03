@@ -19,6 +19,9 @@ is exposed, no server, no stored secrets.
 
 - **One view across hosts** — every cluster, plus your local desktop, in a
   single live TUI.
+- **Free GPUs at a glance** — click **Free GPUs** in the dashboard (or press
+  `g`) for [one row per cluster](configuration.md#free-gpus-view): GPU type,
+  free GPUs, whole free nodes and queue depth, most free first.
 - **For coding agents** — a one-shot [`--overview`](agent-overview.md) (CLI
   **or** [MCP](mcp.md)) returns, per cluster *and* partition, how many CPUs/GPUs
   are free — broken down by GPU type, with the largest free block on a single

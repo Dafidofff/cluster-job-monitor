@@ -61,7 +61,9 @@ def test_parse_sinfo_basic_capacity():
     assert p.gpus_free == (8 - 2) + (8 - 0)  # 6 + 8
     assert p.nodes_idle == 1 and p.nodes_mixed == 1 and p.nodes_total == 2
     assert totals == {"cpus_free": 224, "cpus_total": 256,
-                      "gpus_free": 14, "gpus_total": 16}
+                      "gpus_free": 14, "gpus_total": 16,
+                      "gpus_by_type": {"a100": {"free": 14, "total": 16}},
+                      "gpu_nodes_idle": 1, "gpus_max_free_node": 8}
 
 
 def test_sinfo_columns_are_wide_enough_for_long_gres():
@@ -244,7 +246,9 @@ def test_parse_sinfo_dedupes_shared_nodes_for_cluster_totals():
     assert names == {"short", "long"}
     # Each partition sees the node, but the cluster total counts it once.
     assert totals == {"cpus_free": 12, "cpus_total": 16,
-                      "gpus_free": 1, "gpus_total": 1}
+                      "gpus_free": 1, "gpus_total": 1,
+                      "gpus_by_type": {"gpu": {"free": 1, "total": 1}},
+                      "gpu_nodes_idle": 0, "gpus_max_free_node": 1}
 
 
 def test_parse_sinfo_handles_null_gres_and_blank_lines():
@@ -263,7 +267,9 @@ def test_parse_sinfo_handles_null_gres_and_blank_lines():
 def test_parse_sinfo_empty():
     parts, totals = parse_sinfo_output("")
     assert parts == []
-    assert totals == {"cpus_free": 0, "cpus_total": 0, "gpus_free": 0, "gpus_total": 0}
+    assert totals == {"cpus_free": 0, "cpus_total": 0, "gpus_free": 0, "gpus_total": 0,
+                      "gpus_by_type": {}, "gpu_nodes_idle": 0,
+                      "gpus_max_free_node": 0}
 
 
 # --------------------------------------------------------------------------- #

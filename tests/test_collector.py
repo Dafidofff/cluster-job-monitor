@@ -42,6 +42,9 @@ def test_parse_slurm_time(value, expected):
     ("gpu:1g.10gb:2", 2),                      # MIG profile (dot in type)
     ("gpu:nvidia_h100-80gb:8(S:0-1)", 8),      # dash + socket suffix
     ("gpu:a100:4(IDX:0-3)", 4),                # GresUsed form
+    ("gpu:(null):8(IDX:0-7)", 8),              # GresUsed on untyped-GPU clusters
+    ("gpu:(null):0(IDX:N/A)", 0),
+    ("(null)", 0),                             # node without any GRES
     ("cpu=8,mem=16G", 0),
     ("", 0),
 ])

@@ -20,6 +20,9 @@ def make_demo_snapshot(_config=None) -> Snapshot:
     snellius = Host(
         name="Snellius",
         cpus_free=224, cpus_total=768, gpus_free=14, gpus_total=48,
+        gpus_by_type={"a100": {"free": 4, "total": 32},
+                      "h100": {"free": 10, "total": 16}},
+        gpu_nodes_idle=2, gpus_max_free_node=4,
         partitions=[
             Partition(name="gpu_a100", cpus_free=96, cpus_alloc=416, cpus_total=512,
                       gpus_free=4, gpus_alloc=28, gpus_total=32,
@@ -51,6 +54,8 @@ def make_demo_snapshot(_config=None) -> Snapshot:
     das6 = Host(
         name="DAS6",
         cpus_free=200, cpus_total=256, gpus_free=12, gpus_total=16,
+        gpus_by_type={"rtx4090": {"free": 12, "total": 16}},
+        gpu_nodes_idle=3, gpus_max_free_node=4,
         partitions=[
             Partition(name="defq", cpus_free=200, cpus_alloc=56, cpus_total=256,
                       gpus_free=12, gpus_alloc=4, gpus_total=16,
@@ -73,7 +78,8 @@ def make_demo_snapshot(_config=None) -> Snapshot:
     ])
     larry = Host(name="Larry (desktop GPU)", kind="gpu",
                  note="RTX 3090 · 73% util · 17.8/24 GB",
-                 gpus_total=1, gpus_free=0, jobs=[
+                 gpus_total=1, gpus_free=0,
+                 gpus_by_type={"rtx 3090": {"free": 0, "total": 1}}, jobs=[
         Job(jobid="40123", name="diffusion-v2", state="RUNNING", partition="GPU 0",
             elapsed="2-03:14:05", time_limit="", nodes=1, cpus=0, gpus=1,
             reason="", submit_time="", gpu_mem_mb=12000, user="david"),
