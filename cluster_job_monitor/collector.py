@@ -419,11 +419,22 @@ def parse_slurm_time(value: str) -> Optional[int]:
     return days * 86400 + h * 3600 + m * 60 + s
 
 
+def _strip_null_gres_type(tres: str) -> str:
+    """Drop SLURM's literal ``(null)`` type so the entry reads as untyped.
+
+    Clusters whose GPUs are configured without a type report usage as
+    ``gpu:(null):8(IDX:0-7)`` in ``GresUsed`` (while ``Gres`` says ``gpu:8``).
+    Left in place, the parentheses match neither GPU regex and every node
+    reads as having 0 GPUs in use.
+    """
+    return tres.replace(":(null)", "")
+
+
 def parse_gpus(tres: str) -> int:
     """Best-effort GPU count from a TRES/GRES string like 'gres/gpu:a100:2'."""
     if not tres:
         return 0
-    return sum(int(n) for n in _GPU_RE.findall(tres))
+    return sum(int(n) for n in _GPU_RE.findall(_strip_null_gres_type(tres)))
 
 
 def parse_gpus_by_type(tres: str) -> dict:
@@ -434,7 +445,7 @@ def parse_gpus_by_type(tres: str) -> dict:
     out: dict = {}
     if not tres:
         return out
-    for typ, n in _GPU_TYPED_RE.findall(tres):
+    for typ, n in _GPU_TYPED_RE.findall(_strip_null_gres_type(tres)):
         out[typ or "gpu"] = out.get(typ or "gpu", 0) + int(n)
     return out
 

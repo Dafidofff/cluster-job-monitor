@@ -22,6 +22,7 @@ from cluster_job_monitor.collector import (
     ("gpu:8", {"gpu": 8}),                       # untyped
     ("gpu:1g.10gb:3", {"1g.10gb": 3}),           # MIG profile (dot in type)
     ("gpu:a100:2(IDX:0-1)", {"a100": 2}),        # GresUsed form
+    ("gpu:(null):8(IDX:0-7)", {"gpu": 8}),       # "(null)" type == untyped
     ("cpu=8,mem=16G", {}),
     ("", {}),
 ])
@@ -33,9 +34,25 @@ def test_parse_gpus_by_type(tres, expected):
     "gpu:a100:4,gpu:h100:2,gpu:3",
     "gpu:rtx-a6000:4,gpu:1g.10gb:2",             # dashes / dots in the type
     "gpu:nvidia_h100-80gb:8(S:0-1)",
+    "gpu:(null):8(IDX:0-7)",
 ])
 def test_by_type_sums_to_total(s):
     assert sum(parse_gpus_by_type(s).values()) == collector.parse_gpus(s)
+
+
+def test_sinfo_null_typed_gres_used_counts_as_allocated():
+    # Untyped-GPU clusters: Gres is "gpu:8(S:0-1)" but GresUsed carries a
+    # literal "(null)" type. It must count as in use, under the same "gpu" key.
+    text = (
+        "node01 batch allocated 248/0/0/248 gpu:8(S:0-1) gpu:(null):8(IDX:0-7)\n"
+        "node02 batch mixed 62/186/0/248 gpu:8(S:0-1) gpu:(null):3(IDX:0-2)\n"
+        "node03 batch idle 0/248/0/248 gpu:8(S:0-1) gpu:(null):0(IDX:N/A)\n"
+    )
+    parts, _ = parse_sinfo_output(text)
+    p = parts[0]
+    assert (p.gpus_total, p.gpus_alloc, p.gpus_free) == (24, 11, 13)
+    assert p.gpus_by_type == {"gpu": {"free": 13, "alloc": 11, "total": 24}}
+    assert p.gpus_max_free_node == 8
 
 
 @pytest.mark.parametrize("secs,expected", [
