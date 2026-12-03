@@ -7,7 +7,8 @@ from the repo root::
 
     python scripts/gen_screenshots.py
 
-This writes ``docs/img/dashboard.svg`` and ``docs/img/overview.svg``.
+This writes ``docs/img/dashboard.svg``, ``docs/img/overview.svg`` and
+``docs/img/free-gpus.svg``.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ from cluster_job_monitor.tui.render import (  # noqa: E402
     render_body,
     render_header,
     render_overview,
+    render_summary,
+    render_summary_header,
 )
 from cluster_job_monitor.tui.sample import make_demo_snapshot  # noqa: E402
 
@@ -59,7 +62,14 @@ def main() -> None:
     over_path = out / "overview.svg"
     over.save_svg(str(over_path), title="cluster-jobs --overview", theme=MONOKAI)
 
-    for p in (dash_path, over_path):
+    # Free GPUs view (the TUI's top-right button / `g`).
+    free = Console(record=True, width=WIDTH)
+    free.print(render_summary_header(build_overview(snap), refreshing=False))
+    free.print(render_summary(build_overview(snap)))
+    free_path = out / "free-gpus.svg"
+    free.save_svg(str(free_path), title="cluster-jobs — Free GPUs", theme=MONOKAI)
+
+    for p in (dash_path, over_path, free_path):
         rel = os.path.relpath(p, REPO_ROOT)
         print(f"wrote {rel} ({p.stat().st_size} bytes)")
 

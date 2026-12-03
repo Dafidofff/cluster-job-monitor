@@ -58,6 +58,7 @@ Each entry in `hosts`:
 | `scheduler`  | string      | `"slurm"` | `"slurm"` for SLURM hosts; `"gpu"` for a non-SLURM GPU box (see below).      |
 | `partitions` | list        | `[]`      | Limit the capacity overview to these partitions (empty = all). See [Large clusters](#large-clusters). |
 | `gpus_per_node` | int      | —         | GPUs per node, for clusters that don't register GPUs as GRES. See [Clusters without GPU GRES](#clusters-without-gpu-gres). |
+| `gpu_type`   | string      | —         | Name of the GPU model (e.g. `"A100"`), for clusters whose scheduler doesn't say. Typed GRES and the node features are used first; this fills in when both are silent, and wins over the features. |
 | `minimized`  | bool        | `false`   | Start this cluster collapsed to a one-line summary.                         |
 
 Example:
@@ -162,8 +163,37 @@ cluster-jobs --once          # print one snapshot and exit
 | `/`     | search by job name (Enter applies)              |
 | `1`–`9` | collapse / expand the cluster with that number  |
 | `m`     | collapse / expand **all** clusters              |
-| `esc`   | clear all filters                               |
+| `g`     | open / close the **Free GPUs** summary (also the top-right button) |
+| `esc`   | clear all filters (or leave the Free GPUs view) |
 | `q`     | quit                                            |
 
 Each cluster shows a number (`1 ▾ Snellius`); press it to collapse that cluster
 to a one-line summary (`▸`) and again to expand it.
+
+## Free GPUs view
+
+Click **Free GPUs** in the top-right corner of the dashboard (or press `g`) to
+see which cluster has room right now — one row per cluster, most free GPUs
+first. Click the button again (now **Jobs**), or press `g` / `esc`, to go back.
+
+![Free GPUs view with synthetic demo data](img/free-gpus.svg)
+
+| column        | meaning                                                         |
+|---------------|-----------------------------------------------------------------|
+| `GPU TYPE`    | the card model; on mixed clusters, free GPUs per model          |
+| `FREE GPUS`   | free / total, with each node counted once                       |
+| `WHOLE NODES` | GPU nodes with nothing running on them                          |
+| `BEST NODE`   | most free GPUs on a single node (does a multi-GPU job fit?)     |
+| `QUEUED`      | pending jobs of all users, summed over the partitions           |
+| `MY JOBS`     | your own running / pending jobs there                           |
+
+- **When it collects:** this view needs `sinfo`, which the job list skips to
+  stay light. It is collected when you open the view (if the last result is
+  older than `refresh_seconds`) and when you press `r` there — not on every
+  tick. The host's `partitions` list narrows it, as for `--overview`.
+- **GPU type:** taken from the GRES type (`gpu:a100:8`); for an untyped
+  `gpu:8` it is read from the node features (`H100`, `nvidia_a100`,
+  `gpu_type=l40s`, …). If a cluster advertises neither, the column shows
+  `unknown`: set `"gpu_type": "A100"` on that host to name it yourself.
+- **Free is a snapshot, not a promise:** a long queue can claim free GPUs
+  before your job starts, so read `FREE GPUS` together with `QUEUED`.

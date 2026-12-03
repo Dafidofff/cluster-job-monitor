@@ -12,6 +12,10 @@ A read-only terminal dashboard that shows your SLURM jobs across several
 clusters **and** your desktop in one view. It SSHes into each host, runs
 `squeue --me`, and renders a live, colour-coded overview.
 
+**Where is there room right now?** Click **Free GPUs** in the dashboard (or
+press `g`) for one row per cluster: GPU type, free GPUs, whole free nodes and
+queue depth, most free first. See [Free GPUs view](#free-gpus-view).
+
 **For coding agents:** one `--overview` call (CLI **or** [MCP](#agent-overview))
 returns, per cluster *and* partition, how many CPUs/GPUs are free — broken down
 by GPU type, with the largest free block on a single node — plus your
@@ -34,6 +38,7 @@ keys — nothing new is exposed, no server, no stored secrets.
 - [Real setup](#real-setup) — point it at your clusters
 - [Agent overview](#agent-overview) — free CPUs/GPUs, GPU types, queue times (CLI + MCP)
 - [Keys](#keys) — TUI keybindings
+- [Free GPUs view](#free-gpus-view) — which cluster has room, at a glance
 - [Layout](#layout) · [Development](#development) · [License](#license)
 
 ## Install
@@ -91,7 +96,9 @@ cluster-jobs --once --demo   # print one synthetic snapshot and exit
 
    Edit `clusters.json` — one entry per host. `ssh` is the `~/.ssh/config`
    alias; set `"local": true` for the machine you run the tool on (no SSH).
-   Add `"minimized": true` to start a cluster collapsed (see below).
+   Add `"minimized": true` to start a cluster collapsed (see below), and
+   `"gpu_type": "A100"` if the scheduler doesn't say which GPU a cluster has
+   (see [Free GPUs view](#free-gpus-view)).
    `clusters.json` is git-ignored.
 
    **Non-SLURM GPU box?** Add `"scheduler": "gpu"` to that host. Instead of
@@ -146,6 +153,11 @@ read-only). All of it is folded into the **same SSH round-trip** as
       ],
       "free":     { "cpus": 224, "gpus": 14 },
       "capacity": { "cpus": 768, "gpus": 48 },
+      "gpu_summary": {
+        "by_type": { "a100": { "free": 4, "total": 32 },
+                     "h100": { "free": 10, "total": 16 } },
+        "idle_nodes": 2, "max_free_per_node": 4, "queue_pending": 11
+      },
       "partitions": [
         {
           "name": "gpu_a100", "my_running": 1, "my_pending": 2,
@@ -182,6 +194,11 @@ Notes:
 - A node shared between partitions counts toward each partition's tally but is
   counted **once** in the cluster-level `free`/`capacity` totals. `is_default`
   flags the partition that untargeted (`sbatch` without `-p`) jobs land on.
+- `gpu_summary` is the cluster-level GPU picture with shared nodes counted
+  once: free/total per GPU model, GPU nodes with nothing running on them
+  (`idle_nodes`), the most free GPUs on one node, and pending jobs of all
+  users summed over the partitions. An untyped `gpu:N` GRES is named from the
+  host's `"gpu_type"` config value, else from the node features, else `gpu`.
 - `my_running`/`my_pending` and `my_pending_jobs[].est_start` come from
   `squeue --me` (`est_start` is SLURM's backfill estimate, `null` until it's
   computed). The per-partition `queue` block comes from a cluster-wide `squeue`
@@ -249,7 +266,8 @@ It serves two tools:
 | `/`     | search by job name (Enter applies)              |
 | `1`–`9` | collapse / expand the cluster with that number  |
 | `m`     | collapse / expand **all** clusters              |
-| `esc`   | clear all filters                               |
+| `g`     | open / close the **Free GPUs** summary          |
+| `esc`   | clear all filters (or leave the Free GPUs view) |
 | `q`     | quit                                            |
 
 Each cluster shows a number (`1 ▾ Snellius`); press it to collapse that
@@ -257,6 +275,37 @@ cluster to a one-line summary (`▸`) and again to expand it. Start a cluster
 collapsed by adding `"minimized": true` to its entry in `clusters.json`.
 
 Auto-refresh interval is `refresh_seconds` in the config (default 30).
+
+### Free GPUs view
+
+Click **Free GPUs** in the top-right corner (or press `g`) for a one-row-per-
+cluster answer to "where is there room right now?": GPU type, free / total
+GPUs, whole free nodes, the most free GPUs on a single node, the queue depth
+(pending jobs of all users) and your own jobs, sorted with the most free GPUs
+first. Click the button again (now **Jobs**), or press `g` / `esc`, to go back.
+
+![Free GPUs view — one row per cluster with GPU type, free GPUs and queue depth](docs/img/free-gpus.svg)
+
+*Free GPUs view with synthetic demo data — try it with `cluster-jobs --demo`.*
+
+| column        | meaning                                                         |
+|---------------|-----------------------------------------------------------------|
+| `GPU TYPE`    | the card model; on mixed clusters, free GPUs per model          |
+| `FREE GPUS`   | free / total, with each node counted once                       |
+| `WHOLE NODES` | GPU nodes with nothing running on them                          |
+| `BEST NODE`   | most free GPUs on a single node (does a multi-GPU job fit?)     |
+| `QUEUED`      | pending jobs of all users, summed over the partitions           |
+| `MY JOBS`     | your own running / pending jobs there                           |
+
+Free GPUs are a snapshot, not a promise: a long queue can claim them before
+your job starts, so read `FREE GPUS` together with `QUEUED`.
+
+This view needs `sinfo`, which the job list skips to stay light, so it is
+collected when you open it and when you press `r` there — not on every tick.
+The GPU type comes from the GRES type, or else from the node features
+(`H100`, `nvidia_a100`, …). If a cluster advertises neither, it shows
+`unknown`; name the card yourself with `"gpu_type": "A100"` on that host in
+`clusters.json`.
 
 ## Layout
 

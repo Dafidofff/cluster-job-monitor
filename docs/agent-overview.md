@@ -42,6 +42,11 @@ Prefer to call it natively from an agent? The same overview is exposed over
       ],
       "free":     { "cpus": 224, "gpus": 14 },
       "capacity": { "cpus": 768, "gpus": 48 },
+      "gpu_summary": {
+        "by_type": { "a100": { "free": 4, "total": 32 },
+                     "h100": { "free": 10, "total": 16 } },
+        "idle_nodes": 2, "max_free_per_node": 4, "queue_pending": 11
+      },
       "partitions": [
         {
           "name": "gpu_a100", "my_running": 1, "my_pending": 2,
@@ -87,6 +92,12 @@ Prefer to call it natively from an agent? The same overview is exposed over
 - **Shared-node dedupe:** a node shared between partitions counts toward each
   partition's tally but is counted **once** in the cluster-level
   `free`/`capacity` totals.
+- **`gpu_summary`** is the cluster-level GPU picture (shared nodes counted
+  once): free/total per GPU model, GPU nodes with nothing running
+  (`idle_nodes`), the most free GPUs on one node, and pending jobs of all users
+  summed over the partitions. An untyped `gpu:N` GRES is named from the host's
+  [`gpu_type`](configuration.md) config value, else from the node features,
+  else left as `gpu`. This also applies to the per-partition `by_type`.
 - **`is_default`** flags the partition that untargeted jobs (`sbatch` without
   `-p`) land on.
 - **`my_running` / `my_pending` and `my_pending_jobs[].est_start`** come from
